@@ -1,0 +1,59 @@
+name: Build and push
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: opsbay-stage
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sign in to the Opsbay image registry
+        id: registry
+        uses: opsbay-cloud/deploy-actions/actions/registry-login@v1
+        with:
+          token: ${{ secrets.OPSBAY_API_TOKEN }}
+          app: ${{ vars.OPSBAY_APP }}
+          environment: stage
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/arm64
+          push: true
+          tags: ${{ steps.registry.outputs.image_repository }}:${{ env.TAG }}
+
+      - name: Deploy the pushed image
+        id: deploy
+        uses: opsbay-cloud/deploy-actions/actions/deploy@v1
+        with:
+          token: ${{ secrets.OPSBAY_API_TOKEN }}
+          app: ${{ vars.OPSBAY_APP }}
+          environment: stage
+          image_tag: ${{ env.TAG }}
+          image_digest: ${{ steps.build.outputs.digest }}
+
+      - name: Sign out of the registry
+        if: always() && steps.registry.outputs.image_repository != ''
+        shell: bash
+        env:
+          IMAGE: ${{ steps.registry.outputs.image_repository }}
+        run: docker logout "${IMAGE%%/*}"

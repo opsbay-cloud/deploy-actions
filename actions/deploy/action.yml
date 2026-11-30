@@ -1,0 +1,83 @@
+name: 'Opsbay Deploy'
+description: 'Deploy an image tag to an Opsbay environment and wait until Opsbay reports it healthy.'
+author: 'Opsbay'
+branding:
+  icon: 'box'
+  color: 'gray-dark'
+inputs:
+  api_url:
+    description: 'Optional. Use only an HTTPS address supplied by Opsbay. Your workspace token is sent to this address.'
+    required: false
+    default: 'https://api.opsbay.cloud'
+  token:
+    description: 'Opsbay API token with the deploy:write scope. Store it as a repository secret.'
+    required: true
+  environment:
+    description: 'Target dev, test, stage, prod or an existing numbered environment (pr-, preview-, feature- or branch-).'
+    required: true
+  image_tag:
+    description: 'Image tag to deploy. Use a unique tag per build.'
+    required: true
+  app:
+    description: 'App name. Defaults to the repository name.'
+    required: false
+  image:
+    description: 'Registry repository name when it differs from the app name.'
+    required: false
+  image_digest:
+    description: 'Expected sha256:<64 hex> digest of the tag. Opsbay refuses the deploy when the tag resolves to another digest.'
+    required: false
+  config_file:
+    description: 'Path to the app configuration. An explicit path must exist. Omit to use .opsbay/config.yaml when present.'
+    required: false
+  redirects_file:
+    description: 'Bulk redirects file (.yaml, or a .csv next to it).'
+    required: false
+    default: '.opsbay/redirects.yaml'
+  strategy:
+    description: 'direct makes the release live at once. staged sets it up beside live, where it waits on the Staged address for Promote. Saved as the environment setting; omit to use the environment setting in Opsbay.'
+    required: false
+  wait_for_healthy:
+    description: 'Poll the deployment status until the requested tag is reported and Opsbay reports it healthy.'
+    required: false
+    default: 'true'
+  wait_timeout_seconds:
+    description: 'Maximum time in seconds to wait for the rollout.'
+    required: false
+    default: '900'
+  degraded_grace_seconds:
+    description: 'Seconds to allow an unhealthy release to recover before the step fails.'
+    required: false
+    default: '60'
+outputs:
+  outcome:
+    description: 'accepted, healthy, approval-required, promotion-required or failed.'
+  message:
+    description: 'Human-readable result.'
+  approval_id:
+    description: 'Approval id when outcome is approval-required.'
+  deployment_id:
+    description: 'Immutable deployment id (rollback target).'
+  previous_image_tag:
+    description: 'Tag that was reported before this deploy.'
+  image_tag:
+    description: 'Tag Opsbay recorded for this deploy.'
+  image_digest:
+    description: 'Digest Opsbay pinned (empty when not reported).'
+  image_changed:
+    description: 'Image content compared with the previous deployment. Returns "true" for different digests, "false" for equal digests or "unknown" if either is missing. Settings can change with the same image.'
+  health_status:
+    description: 'Final rollout health or wait result: Healthy, Asleep (applied to an environment that sleeps when idle; the next request starts it), Staged (the version waits for promotion), Degraded, Missing, Aborted, Timeout, NotFound, Invalid, Unauthorized.'
+  sync_status:
+    description: 'Whether the environment matches the requested release configuration.'
+  default_url:
+    description: 'Public default HTTPS address for the environment, when available.'
+  default_url_status:
+    description: 'Status of the default address. live means the public HTTPS check returned 2xx.'
+  domains:
+    description: 'JSON array of your public domains, with url, status and optional http_status.'
+  staged_url:
+    description: 'Staged address over HTTPS, when the deploy staged a version. Empty otherwise or when Opsbay has no shareable address.'
+runs:
+  using: 'node24'
+  main: 'dist/index.js'

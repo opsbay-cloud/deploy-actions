@@ -1,0 +1,68 @@
+name: Promote a staged version
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Tag of the tested image to release
+        required: true
+        type: string
+      image_digest:
+        description: Expected sha256 digest of the tested image (optional)
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: opsbay-production
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    name: Deploy to prod (first release goes live)
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.image_tag != 'ignored'
+    runs-on: ubuntu-24.04
+    # Before the first run, add Required reviewers to this GitHub environment.
+    # If prod is empty, this job deploys directly to live and the promotion job is skipped.
+    environment: production-staging
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.deploy.outputs.outcome }}
+      image_tag: ${{ steps.deploy.outputs.image_tag }}
+      staged_url: ${{ steps.deploy.outputs.staged_url }}
+    steps:
+      - name: Check out app configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Deploy the image to prod
+        id: deploy
+        uses: opsbay-cloud/deploy-actions/actions/deploy@v1
+        with:
+          token: ${{ secrets.OPSBAY_STAGE_TOKEN }}
+          app: ${{ vars.OPSBAY_APP }}
+          environment: prod
+          image_tag: ${{ inputs.image_tag }}
+          image_digest: ${{ inputs.image_digest }}
+          strategy: staged
+
+  promote:
+    name: Promote the staged version after review
+    needs: stage
+    if: needs.stage.outputs.outcome == 'promotion-required' && needs.stage.outputs.image_tag != '' && needs.stage.outputs.image_tag != 'ignored'
+    runs-on: ubuntu-24.04
+    # Add Required reviewers here to approve the staged version after testing.
+    environment: production-approval
+    steps:
+      - name: Promote the reviewed image
+        id: promote
+        uses: opsbay-cloud/deploy-actions/actions/promote@v1
+        with:
+          token: ${{ secrets.OPSBAY_PROMOTE_TOKEN }}
+          app: ${{ vars.OPSBAY_APP }}
+          mode: confirm
+          target_environment: prod
+          staged_image_tag: ${{ needs.stage.outputs.image_tag }}

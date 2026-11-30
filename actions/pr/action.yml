@@ -1,0 +1,44 @@
+name: 'Opsbay PR'
+description: 'Create, update or delete the Opsbay environment of a pull request.'
+author: 'Opsbay'
+branding:
+  icon: 'git-branch'
+  color: 'gray-dark'
+inputs:
+  api_url:
+    description: 'Optional. Use only an HTTPS address supplied by Opsbay. Your workspace token is sent to this address.'
+    required: false
+    default: 'https://api.opsbay.cloud'
+  token:
+    description: 'Opsbay API token with the deploy:write scope. Store it as a repository secret.'
+    required: true
+  operation:
+    description: 'create, update or remove a PR environment.'
+    required: true
+  image_tag:
+    description: 'Image tag for the pull request environment (not needed for remove).'
+    required: false
+  app:
+    description: 'App name. Defaults to the repository name.'
+    required: false
+  config_file:
+    description: 'Path to app configuration for create and update (environments.pr). An explicit path must exist. Omit to use .opsbay/config.yaml when present. Ignored for remove.'
+    required: false
+  comment_on_pr:
+    description: 'Create or update a pull request comment with the PR environment URL. Set to false when the Opsbay GitHub App comments for you.'
+    required: false
+    default: 'true'
+  github_token:
+    description: 'Token used only for the pull request comment. Needs pull-requests: write.'
+    required: false
+    default: ${{ github.token }}
+outputs:
+  outcome:
+    description: 'accepted, removed or failed.'
+  pr_url:
+    description: 'PR address over HTTPS. Empty when Opsbay has no shareable address.'
+  message:
+    description: 'Result message.'
+runs:
+  using: 'node24'
+  main: 'dist/index.js'

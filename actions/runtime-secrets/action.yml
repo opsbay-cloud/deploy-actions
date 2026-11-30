@@ -1,0 +1,29 @@
+name: Opsbay Runtime Secrets
+description: Create or rotate selected secrets for an app environment.
+author: Opsbay
+branding:
+  icon: key
+  color: gray-dark
+inputs:
+  token:
+    description: Opsbay workspace token with env:write.
+    required: true
+  app:
+    description: Opsbay app name. Defaults to the repository name.
+    required: false
+  api_url:
+    description: Optional. Use only an HTTPS address supplied by Opsbay. Your workspace token is sent to this address.
+    required: false
+    default: 'https://api.opsbay.cloud'
+  environment:
+    description: Named environment, the Staged overrides of a named environment such as prod-staged, an existing numbered environment, or all for every environment of the app.
+    required: true
+  names:
+    description: One runtime variable name per line. Bind its value in the step environment as OPSBAY_VALUE_<NAME>.
+    required: true
+outputs:
+  outcome:
+    description: saved, partial or failed.
+runs:
+  using: node24
+  main: dist/index.js

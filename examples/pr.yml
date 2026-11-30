@@ -1,0 +1,111 @@
+name: Review a pull request
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions: {}
+
+concurrency:
+  group: opsbay-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      TAG: pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out the pull request commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Sign in to the app's image registry
+        id: registry
+        uses: opsbay-cloud/deploy-actions/actions/registry-login@v1
+        with:
+          token: ${{ secrets.OPSBAY_API_TOKEN }}
+          app: ${{ vars.OPSBAY_APP }}
+          environment: stage
+
+      - name: Check the image repository for PR builds
+        shell: bash
+        env:
+          IMAGE_REPOSITORY: ${{ steps.registry.outputs.image_repository }}
+          APP: ${{ vars.OPSBAY_APP || github.event.repository.name }}
+        run: |
+          if [[ "${IMAGE_REPOSITORY#*/}" != "$APP" ]]; then
+            echo "::error::Choose a Registry Login environment whose image repository matches the Opsbay app name. PR environments read images from that repository."
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push the PR image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/arm64
+          push: true
+          tags: ${{ steps.registry.outputs.image_repository }}:${{ env.TAG }}
+
+      - &check-current-pr
+        name: Check the current PR state and commit
+        id: current-pr
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_STATE: ${{ github.event.pull_request.state }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.state, .head.sha] | join(":")') || [[ ! $current =~ ^(open|closed):[0-9a-f]{40}$ ]]; then
+            message="GitHub could not confirm the state and commit of PR #$PR_NUMBER. Check pull-requests read permission and rerun the latest workflow."
+            echo "::error::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [[ "$current" == "$EVENT_STATE:$EVENT_HEAD" ]]; then
+            echo "matches=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "matches=false" >> "$GITHUB_OUTPUT"
+            echo "Skipped the PR environment change. PR #$PR_NUMBER is now ${current%%:*} at ${current#*:}. This run was for $EVENT_STATE at $EVENT_HEAD." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Deploy the PR image to its PR environment
+        if: steps.current-pr.outputs.matches == 'true'
+        uses: opsbay-cloud/deploy-actions/actions/pr@v1
+        with:
+          token: ${{ secrets.OPSBAY_API_TOKEN }}
+          app: ${{ vars.OPSBAY_APP }}
+          operation: update
+          image_tag: ${{ env.TAG }}
+
+      - name: Sign out of the registry
+        if: always() && steps.registry.outputs.image_repository != ''
+        shell: bash
+        env:
+          IMAGE_REPOSITORY: ${{ steps.registry.outputs.image_repository }}
+        run: docker logout "${IMAGE_REPOSITORY%%/*}"
+
+  remove:
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: read
+    steps:
+      - *check-current-pr
+      - name: Remove the closed PR's environment
+        if: steps.current-pr.outputs.matches == 'true'
+        uses: opsbay-cloud/deploy-actions/actions/pr@v1
+        with:
+          token: ${{ secrets.OPSBAY_API_TOKEN }}
+          app: ${{ vars.OPSBAY_APP }}
+          operation: remove

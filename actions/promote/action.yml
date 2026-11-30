@@ -1,0 +1,63 @@
+name: 'Opsbay Promote'
+description: 'Promote what runs in one Opsbay environment to another, or promote the Staged version that waits beside live.'
+author: 'Opsbay'
+branding:
+  icon: 'arrow-up-right'
+  color: 'gray-dark'
+inputs:
+  api_url:
+    description: 'Optional. Use only an HTTPS address supplied by Opsbay. Your workspace token is sent to this address.'
+    required: false
+    default: 'https://api.opsbay.cloud'
+  token:
+    description: 'Opsbay API token with the deploy:write scope. Store it as a repository secret.'
+    required: true
+  app:
+    description: 'App name. Defaults to the repository name.'
+    required: false
+  mode:
+    description: 'Use copy to copy a release between environments, or confirm to promote the Staged version of the target environment.'
+    required: true
+  source_environment:
+    description: 'Environment whose release to copy. Required for copy.'
+    required: false
+  target_environment:
+    description: 'Environment to receive the release or whose Staged version to promote.'
+    required: true
+  staged_image_tag:
+    description: 'The tag that waits on the Staged address of the target environment. Required for confirm: Opsbay promotes only exactly that tag.'
+    required: false
+  wait_for_healthy:
+    description: 'Wait for the rollout result in the target environment.'
+    required: false
+    default: 'true'
+  wait_timeout_seconds:
+    description: 'Whole seconds to wait for the promoted image to become Healthy in the target environment.'
+    required: false
+    default: '900'
+  degraded_grace_seconds:
+    description: 'Seconds to allow an unhealthy release to recover before the step fails.'
+    required: false
+    default: '60'
+outputs:
+  outcome:
+    description: 'accepted, healthy, approval-required or failed.'
+  health_status:
+    description: 'Final rollout health of the target (Healthy, Asleep, Degraded, Aborted, Timeout, …); Asleep means applied to an environment that sleeps when idle; empty when nothing was waited for.'
+  approval_id:
+    description: 'Approval id when outcome is approval-required.'
+  previous_image_tag:
+    description: 'Tag reported in the target before the promotion.'
+  image_tag:
+    description: 'Promoted tag.'
+  message:
+    description: 'Result message.'
+  default_url:
+    description: 'Public default HTTPS address for the target environment, when available.'
+  default_url_status:
+    description: 'Status of the default address. live means the public HTTPS check returned 2xx.'
+  domains:
+    description: 'JSON array of your public domains, with url, status and optional http_status.'
+runs:
+  using: 'node24'
+  main: 'dist/index.js'

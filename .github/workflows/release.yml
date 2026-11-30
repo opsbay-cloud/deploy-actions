@@ -1,0 +1,66 @@
+name: Release
+
+# From a signed release commit on the default branch, a maintainer signs both
+# annotated tags locally. For 1.2.3, prepare them without moving the live major:
+#   git tag -s v1.2.3 -m "Opsbay Deploy Actions 1.2.3"
+#   git tag -s -f v1 -m "Opsbay Deploy Actions 1.2.3"
+#   git push --atomic origin refs/tags/v1.2.3 refs/tags/v1:refs/tags/release-candidates/v1.2.3-major
+# Enable immutable releases in the repository settings before the first release.
+# Run this workflow for the matching version. The exact release must be immutable.
+# After publishing, the job advances v1 and removes its preparation ref together.
+# If both signed tags already point to this commit, only the release is needed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, e.g. 1.0.0 (must equal package.json version and have a CHANGELOG.md entry)
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Validate request
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$ACTOR" == *"[bot]" ]]; then
+            echo "::error::Releases must be started by a person, not a bot."
+            exit 1
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must look like 1.2.3."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Advance the verified major tag after the exact release is published.
+          persist-credentials: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm install --global --ignore-scripts --no-audit --no-fund npm@12.2.3
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run check:bundle
+      - run: npm run check:actions
+      - name: Publish release
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/release.mjs "$VERSION"

@@ -1,0 +1,35 @@
+name: Deploy an existing image
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Tag of an image already published to your app's registry
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: opsbay-stage
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out app configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Deploy image to stage
+        id: deploy
+        uses: opsbay-cloud/deploy-actions/actions/deploy@v1
+        with:
+          token: ${{ secrets.OPSBAY_API_TOKEN }}
+          app: ${{ vars.OPSBAY_APP }}
+          environment: stage
+          image_tag: ${{ inputs.image_tag }}

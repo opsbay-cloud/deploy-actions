@@ -1,0 +1,24 @@
+# Save as .opsbay/config.yaml in your app repository.
+# This example is for an app that listens on port 3000.
+environments:
+  stage:
+    container_port: 3000
+    replicas: 1
+    env:
+      - name: LOG_LEVEL
+        value: debug
+  prod:
+    inherits: stage
+    replicas: 2
+    env:
+      - name: LOG_LEVEL
+        value: info
+  prod-staged:
+    env:
+      - name: LOG_LEVEL
+        value: debug
+  pr:
+    replicas: 1
+    env:
+      - name: LOG_LEVEL
+        value: debug

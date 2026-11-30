@@ -1,0 +1,26 @@
+name: 'Opsbay Registry Login'
+description: 'Sign Docker in for pushing an image to an Opsbay app.'
+author: 'Opsbay'
+branding:
+  icon: 'log-in'
+  color: 'gray-dark'
+inputs:
+  api_url:
+    description: 'Optional. Use only an HTTPS address supplied by Opsbay. Your workspace token is sent to this address.'
+    required: false
+    default: 'https://api.opsbay.cloud'
+  token:
+    description: 'Opsbay workspace API token with deploy:write.'
+    required: true
+  app:
+    description: 'Opsbay app name. Defaults to the GitHub repository name.'
+    required: false
+  environment:
+    description: 'Opsbay environment whose image repository to use.'
+    required: true
+outputs:
+  image_repository:
+    description: 'Full image repository path without a tag.'
+runs:
+  using: 'node24'
+  main: 'dist/index.js'
