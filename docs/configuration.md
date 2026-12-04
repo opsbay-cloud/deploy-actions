@@ -8,6 +8,7 @@ Save [the sample configuration](../examples/opsbay/config.yaml) as `.opsbay/conf
 | `environments.global.env` | Environment variables shared across deployments. |
 | `environments.pr` | Replicas, resources, and environment variables for a PR environment. |
 | `environments.prod-staged` | Staged overrides: environment variables for the version that waits on the Staged address of `prod`. |
+| `services`, `environments.<name>.relationships` | The databases, Redis and bucket the app uses, and which of them each environment is connected to. See [Databases, Redis and buckets](#databases-redis-and-buckets). |
 
 When you omit `config_file`, Deploy and PR use `.opsbay/config.yaml` if it exists. To require a file, set `config_file` to its path in the checkout, even for the default path. A missing required file, an unreadable file, or invalid YAML stops Deploy and PR create/update before submission. Use a single YAML document. PR removal skips configuration.
 
@@ -107,6 +108,46 @@ environments:
 | `proxy_buffers` | A mapping with `count` and `size`, for example `{ count: 8, size: 16k }`. |
 | `server_tokens` | Boolean controlling whether the server includes its version. |
 | `response_headers` | A mapping from header names to literal strings. Headers apply across response status codes. |
+
+## Databases, Redis and buckets
+
+Declare the resources the app uses under `services:` and connect them to an environment under its `relationships:`. Before each deploy, Deploy sends both to Opsbay: what is missing is created, what exists is connected, and the job summary lists what happened.
+
+```yaml
+services:
+  db:
+    type: postgresql
+    database: shop
+  cache:
+    type: redis
+  media:
+    type: object-storage
+environments:
+  stage:
+    relationships:
+      DATABASE: db
+      REDIS: cache
+      S3: media
+  prod:
+    inherits: stage
+```
+
+| Relationship | Service type | The environment receives |
+| --- | --- | --- |
+| `DATABASE` | `postgresql` with a `database` name | `DATABASE_URL` for the database's own user. |
+| `REDIS` | `redis` | `REDIS_URL`, for every environment of the app. |
+| `S3` | `object-storage` | `S3_BUCKET` and `S3_REGION` of the app's bucket, for every environment. |
+
+- A service name is a lowercase letter followed by lowercase letters, digits or hyphens. A database name is a lowercase letter followed by lowercase letters or digits.
+- An environment that `inherits` another starts from its parent's relationships and adds its own.
+- **PostgreSQL** (Dedicated): a database the workspace's PostgreSQL does not have yet is added and gets its own user a few minutes later. The environment is connected on the next deploy after that. The file never sets up PostgreSQL itself; a workspace admin does that once in Opsbay under **Resources → Databases**.
+- **Redis**: connects to the workspace's Redis when it is active. The file never activates Redis.
+- **Object storage** (Dedicated): the app's bucket is created when it has none.
+- A pull-request environment is never connected to a database.
+- Nothing is ever deleted. When you remove a `DATABASE` relationship the file made, that environment stops receiving `DATABASE_URL`; the database and its data stay. Keep the `services:` key, even as `services: {}`, so Deploy asks Opsbay to detach it. Without a `services:` key Deploy sends nothing about resources.
+- A `deploy:write` token may add databases and create the bucket.
+
+A refusal, for example PostgreSQL not set up for the workspace, is a warning in the job and the deploy goes ahead without that variable. If Opsbay cannot be asked at all, Deploy stops before the deployment request.
 
 ## Redirects
 
