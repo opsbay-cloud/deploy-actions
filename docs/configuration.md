@@ -145,7 +145,7 @@ environments:
 - **Object storage** (Dedicated): the app's bucket is created when it has none.
 - A pull-request environment is never connected to a database.
 - Nothing is ever deleted. When you remove a `DATABASE` relationship the file made, that environment stops receiving `DATABASE_URL`; the database and its data stay. Keep the `services:` key, even as `services: {}`, so Deploy asks Opsbay to detach it. Without a `services:` key Deploy sends nothing about resources.
-- A `deploy:write` token may add databases and create the bucket.
+- What the file may add, connect or create is a workspace setting in Opsbay (**Settings → General → Config file**). All three are allowed by default. A refused item in the job summary says which setting stopped it.
 
 A refusal, for example PostgreSQL not set up for the workspace, is a warning in the job and the deploy goes ahead without that variable. If Opsbay cannot be asked at all, Deploy stops before the deployment request.
 
