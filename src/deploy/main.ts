@@ -8,6 +8,7 @@ import { githubContext } from '../core/context.ts';
 import { apiOrigin, appName, booleanInput, environmentName, imageDigest, readInputs, requireInput, tokenValue, wholeSeconds } from '../core/inputs.ts';
 import { ActionFailure, publicAddress, summaryText, type Reporter } from '../core/output.ts';
 import { KEEP_LINE, RedirectsError, loadRedirects } from '../core/redirects.ts';
+import { changeLine, changesOf, servicesOf, summaryProse, takeRelationships, type Service } from '../core/services.ts';
 import { waitForRollout } from '../core/wait.ts';
 import { deploymentSettings } from './environment-settings.ts';
 import { deployedEnvironment, hasRuntimeTarget, imageLabel, runtimeImage } from './runtime.ts';
@@ -55,6 +56,8 @@ export async function run(env: NodeJS.ProcessEnv, ports: ActionPorts, probe: Pro
     const redirectsFile = input.redirects_file || '.opsbay/redirects.yaml';
 
     let settings: Record<string, unknown> = {};
+    let declaredServices: { declared: boolean; services: Record<string, Service> } = { declared: false, services: {} };
+    let relationships: Record<string, string> = {};
     let global: unknown[] = [];
     let staged: Record<string, unknown> = {};
     let doc: unknown;
@@ -64,7 +67,10 @@ export async function run(env: NodeJS.ProcessEnv, ports: ActionPorts, probe: Pro
       failConfig(r, error, configFile, ['No deployment request was sent to Opsbay.'], F);
     }
     try {
-      settings = deploymentSettings(resolveEnvironmentConfig(doc, environment, { persistGlobals: true }), environment);
+      declaredServices = servicesOf(doc);
+      const resolved = takeRelationships(resolveEnvironmentConfig(doc, environment, { persistGlobals: true }), environment, declaredServices.services);
+      relationships = resolved.relationships;
+      settings = deploymentSettings(resolved.rest, environment);
       global = globalEnv(doc);
       staged = stagedConfig(doc, environment);
       checkSettings(staged, `${environment}-staged`, ['env']);
@@ -104,6 +110,28 @@ export async function run(env: NodeJS.ProcessEnv, ports: ActionPorts, probe: Pro
 
     const api = createApiClient({ origin, token: apiToken, action: 'deploy', reporter: r, fetcher: ports.fetcher, falseOutputs: F });
     logField(r, 'App', `${app} / ${environment}`);
+    if (declaredServices.declared) {
+      // Before the deploy request, so a connection made now is part of this deploy. Never sent without a services: key.
+      const source: Record<string, string> = { path: configFile };
+      if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(ctx.repository)) source.repository = ctx.repository;
+      if (/^[0-9a-f]{7,40}$/.test(ctx.sha)) source.commit_sha = ctx.sha;
+      const answer = await api.request('POST', '/api/v1/deploy/services', { app, environment, services: declaredServices.services, relationships, source });
+      if (answer.status !== 200) {
+        failWithApiError(r, 'Services from the config file were not applied', answer, { app, environment, configFile },
+          ['No deployment request was sent to Opsbay.'], F);
+      }
+      const applied = dataOf(answer);
+      if (applied.applied === false) {
+        r.log(`Services: ${environment} does not exist in Opsbay yet. They are applied on the next deploy.`);
+        details.push('- **Services** Applied on the next deploy, once the environment exists.');
+      }
+      for (const change of changesOf(applied)) {
+        const line = changeLine(change);
+        logField(r, 'Service', line);
+        details.push(`- **Service** ${summaryProse(line)}`);
+        if (change.outcome === 'refused') r.annotate('warning', `Config file ${line}`);
+      }
+    }
     const imageName = input.image.split('/').at(-1) || app;
     const expectedImage = `${imageName}:${imageTag}`;
     const before = await deployedEnvironment(api, app, environment);

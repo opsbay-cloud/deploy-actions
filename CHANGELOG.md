@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.0]
+
+- Declare databases, Redis and a bucket under `services:` in `.opsbay/config.yaml` and connect them per environment under `relationships:`. Deploy asks Opsbay to create what is missing and connect it before each deploy.
+
 ## [1.0.0]
 
 - Build and push a container image from GitHub Actions, then deploy it to an Opsbay environment.
