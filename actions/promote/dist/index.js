@@ -7741,6 +7741,8 @@ function hintFor(error, status, ctx) {
     default:
       break;
   }
+  const statusHint = ctx.statusHints?.[status];
+  if (statusHint) return statusHint;
   if (status === 400) {
     if (error.invalidStartupGrace) return "Set startup_grace_seconds to a whole number from 10 to 900. Use 300 for the default duration.";
     if (error.invalidSettings?.length) return `Check these settings in the workflow or app configuration: ${error.invalidSettings.join(", ")}.`;

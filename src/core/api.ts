@@ -7,7 +7,7 @@ import type { Reporter } from './output.ts';
 import { describePlanLimits } from './plan-quota.ts';
 import { VERSION } from './version.ts';
 
-export type ActionName = 'deploy' | 'pr' | 'promote' | 'registry-login' | 'runtime-secrets';
+export type ActionName = 'deploy' | 'pr' | 'promote' | 'registry-login' | 'release' | 'runtime-secrets';
 
 /** `status` 0 means the request never produced a response; `body` is null when it was not JSON. */
 export interface ApiResponse { status: number; body: unknown; raw: string; requestId?: string }
@@ -252,6 +252,8 @@ export interface HintContext {
   redirectSource?: string;
   /** The request asked for the Staged strategy (strategy: staged). */
   staged?: boolean;
+  /** Advice for an HTTP status that means something specific on this endpoint; known error codes still win. */
+  statusHints?: Readonly<Record<number, string>>;
 }
 
 const scalingErrors = new Map<string, { reason: string; hint: string }>([
@@ -365,6 +367,8 @@ export function hintFor(error: ApiError, status: number, ctx: HintContext): stri
     default:
       break;
   }
+  const statusHint = ctx.statusHints?.[status];
+  if (statusHint) return statusHint;
   if (status === 400) {
     if (error.invalidStartupGrace) return 'Set startup_grace_seconds to a whole number from 10 to 900. Use 300 for the default duration.';
     if (error.invalidSettings?.length) return `Check these settings in the workflow or app configuration: ${error.invalidSettings.join(', ')}.`;

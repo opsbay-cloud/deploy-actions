@@ -7367,8 +7367,105 @@ var require_dist = __commonJS({
   }
 });
 
-// src/core/addresses.ts
-import { isIP } from "node:net";
+// src/core/action.ts
+import { realpathSync } from "node:fs";
+import { access, readFile } from "node:fs/promises";
+import { setTimeout as delay2 } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+// src/core/output.ts
+import { appendFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+var ActionFailure = class extends Error {
+  title;
+  lines;
+  report;
+  constructor(title, lines = [], context = {}) {
+    super(title);
+    this.name = "ActionFailure";
+    this.title = title;
+    this.lines = lines;
+    this.report = { title, ...context };
+  }
+};
+function escapeData(text) {
+  return text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+}
+function safeText(text) {
+  const line = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replaceAll("##[", "# #[");
+  return line.trimStart().startsWith("::") ? "Text: " + line.trimStart() : line;
+}
+function publicAddress(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash) return url.href;
+  } catch {
+  }
+  return "";
+}
+function summaryText(value) {
+  return value.replace(/[^a-zA-Z0-9._:/@ -]/gu, " ").trim();
+}
+function createReporter(ports) {
+  const reporter = {
+    out(name, value) {
+      if (value.includes("\n") || value.includes("\r")) {
+        let delimiter = `EOF_${ports.random()}`;
+        while (value.includes(delimiter)) delimiter = `EOF_${ports.random()}`;
+        ports.appendOutput(`${name}<<${delimiter}
+${value}
+${delimiter}
+`);
+      } else {
+        ports.appendOutput(`${name}=${value}
+`);
+      }
+    },
+    annotate(level, text) {
+      ports.write(`::${level}::${safeText(escapeData(text))}`);
+    },
+    summary(markdown) {
+      try {
+        ports.appendSummary?.(markdown + "\n\n");
+      } catch {
+        ports.write("Could not write the job summary. Read the result in the step log.");
+      }
+    },
+    mask(value) {
+      if (value !== "") ports.write(`::add-mask::${escapeData(value)}`);
+    },
+    log(line) {
+      ports.write(safeText(line));
+    },
+    fail(title, lines, falseOutputs, context) {
+      reporter.annotate("error", title);
+      for (const line of lines) if (line !== "") reporter.log(`  ${line}`);
+      for (const name of falseOutputs) reporter.out(name, "false");
+      throw new ActionFailure(title, lines, context);
+    }
+  };
+  return reporter;
+}
+function runnerPorts(env) {
+  const outputPath = env.GITHUB_OUTPUT;
+  const summaryPath = env.GITHUB_STEP_SUMMARY;
+  return {
+    write: (line) => {
+      process.stdout.write(`${line}
+`);
+    },
+    appendOutput: (text) => {
+      if (outputPath) appendFileSync(outputPath, text, { encoding: "utf8" });
+    },
+    appendSummary: (text) => {
+      if (summaryPath) appendFileSync(summaryPath, text, { encoding: "utf8" });
+    },
+    random: () => randomBytes(8).toString("hex")
+  };
+}
+
+// src/core/config.ts
+var import_yaml = __toESM(require_dist(), 1);
 
 // src/core/api.ts
 import { setTimeout as delay } from "node:timers/promises";
@@ -7744,6 +7841,8 @@ function hintFor(error, status, ctx) {
     default:
       break;
   }
+  const statusHint = ctx.statusHints?.[status];
+  if (statusHint) return statusHint;
   if (status === 400) {
     if (error.invalidStartupGrace) return "Set startup_grace_seconds to a whole number from 10 to 900. Use 300 for the default duration.";
     if (error.invalidSettings?.length) return `Check these settings in the workflow or app configuration: ${error.invalidSettings.join(", ")}.`;
@@ -7826,298 +7925,7 @@ function reportNote(r, note, context) {
   if (note.includes("WARNING:")) r.annotate("warning", `${context}: Opsbay reported a warning. Check the deployment in the portal.`);
 }
 
-// src/core/addresses.ts
-var statusLabels = {
-  live: "Live",
-  waiting_for_dns: "Waiting for DNS",
-  waiting_for_certificate: "Waiting for certificate or DNS cutover \xB7 check Network \u2192 Domains",
-  ready_for_cutover: "Certificate issued \xB7 waiting for DNS cutover",
-  certificate_error: "Certificate needs attention",
-  route_pending: "Route pending or unconfirmed",
-  staged: "Staged address",
-  dns_unavailable: "DNS lookup failed",
-  https_unavailable: "HTTPS check failed",
-  https_redirect: "HTTPS redirect",
-  https_error: "HTTPS returned an error",
-  not_checked: "HTTPS not checked"
-};
-function hostnameOf(value) {
-  if (typeof value !== "string" || value.length > 253) return;
-  const name = value.toLowerCase();
-  if (isIP(name) || /\.(local|localhost|internal|test|invalid|example|onion|svc)$/.test(name)) return;
-  const labels = name.split(".");
-  if (labels.length < 2 || !/^[a-z]/.test(labels.at(-1)) || labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return;
-  return name;
-}
-async function deploymentAddresses(api, r, appId, environment, checkHttps, probe, { omitLiveAddressFromLog = false, access: access2 = "" } = {}) {
-  if (access2) {
-    r.out("default_url", "");
-    r.out("default_url_status", "");
-    r.out("domains", "[]");
-    const message = access2 === "vpn" ? "VPN-only access. See Network \u2192 Access in Opsbay." : "Private access. For an enabled private service, see Resources \u2192 Service endpoint in Opsbay.";
-    r.log(message);
-    return { summary: [`- **Access** ${message}`] };
-  }
-  let unavailable = false;
-  const entries = [];
-  if (typeof appId === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(appId)) {
-    const response = await api.request(
-      "GET",
-      `/api/v1/apps/${appId}/environments/${encodeURIComponent(environment)}/routes?redirectLimit=0`,
-      void 0,
-      { timeoutMs: 8e3, soft: true }
-    );
-    const routes = dataOf(response).routes;
-    if (response.status === 200 && Array.isArray(routes)) {
-      const seen = /* @__PURE__ */ new Set();
-      for (const row of routes) {
-        if (!record(row) || row.access !== "public" || row.path !== "/" || !record(row.target)) continue;
-        const kind = row.addressKind ?? row.kind;
-        const isDefault = kind === "platform" || (kind === "pr" || kind === "pr_preview") && row.target.service === "stable";
-        if (!isDefault && kind !== "domain" && kind !== "custom_domain") continue;
-        const hostname = hostnameOf(row.host);
-        if (!hostname || seen.has(hostname)) continue;
-        seen.add(hostname);
-        const cert = record(row.certificate) ? row.certificate.state : void 0;
-        let status2 = "not_checked";
-        if (cert === "awaiting_dns") {
-          const issued = record(row.certificate) && typeof row.certificate.readyAt === "string" && Number.isFinite(Date.parse(row.certificate.readyAt));
-          status2 = issued ? "ready_for_cutover" : "waiting_for_dns";
-        } else if (cert === "pending") status2 = "waiting_for_certificate";
-        else if (cert === "error") status2 = "certificate_error";
-        else if (row.served !== "committed" || !isDefault && cert !== "active") status2 = "route_pending";
-        else if (row.target.service === "staged") status2 = "staged";
-        entries.push({
-          address: { url: `https://${hostname}/`, status: status2 },
-          hostname,
-          isDefault,
-          check: checkHttps && status2 === "not_checked" && row.target.type === "app" && row.target.service === "stable"
-        });
-      }
-    } else {
-      unavailable = true;
-      r.log("Could not load environment addresses. Check Domains in Opsbay.");
-      const requestId = requestIdOf(response);
-      if (requestId) r.log(supportIdLine(requestId));
-    }
-  }
-  const checks = entries.filter((entry) => entry.check);
-  if (checks.length) {
-    r.log("Checking HTTPS for the environment addresses");
-    const deadline = AbortSignal.timeout(8e3);
-    for (let start = 0; start < checks.length && !deadline.aborted; start += 6) {
-      await Promise.all(checks.slice(start, start + 6).map(async ({ address, hostname }) => {
-        const result = await probe(hostname, deadline).catch(() => ({ status: "https_unavailable" }));
-        address.status = result.status;
-        if ("httpStatus" in result) address.http_status = result.httpStatus;
-      }));
-    }
-  }
-  const primary = entries.find((entry) => entry.isDefault)?.address;
-  const domains = entries.filter((entry) => !entry.isDefault).map((entry) => entry.address);
-  r.out("default_url", primary?.url ?? "");
-  r.out("default_url_status", primary?.status ?? "");
-  r.out("domains", JSON.stringify(domains));
-  if (unavailable) return { summary: ["- **Addresses** Could not load them. Check **Domains** in Opsbay."] };
-  const live = primary?.status === "live" ? primary : domains.find((address) => address.status === "live");
-  const liveAddress = live?.http_status === void 0 ? void 0 : { url: live.url, httpStatus: live.http_status };
-  const omittedUrl = omitLiveAddressFromLog ? liveAddress?.url : void 0;
-  const summary = [];
-  const status = (address) => statusLabels[address.status] + (address.http_status ? ` (HTTP ${address.http_status})` : "");
-  const link = (address) => `[${address.url}](<${address.url}>) \xB7 ${status(address)}`;
-  if (primary) {
-    if (primary.url !== omittedUrl) r.log(`Default address  ${primary.url} \xB7 ${status(primary)}`);
-    summary.push(`- **Default address** ${link(primary)}`);
-  }
-  if (domains.length) {
-    if (domains.some((address) => address.url !== omittedUrl)) r.log("Your domains");
-    summary.push("- **Your domains**");
-    for (const address of domains) {
-      if (address.url !== omittedUrl) r.log(`  ${address.url} \xB7 ${status(address)}`);
-      summary.push(`  - ${link(address)}`);
-    }
-  }
-  return liveAddress ? { summary, liveAddress } : { summary };
-}
-
-// src/core/https.ts
-import { lookup } from "node:dns/promises";
-import { get } from "node:https";
-import { BlockList, isIP as isIP2 } from "node:net";
-var privateV4 = new BlockList();
-for (const [address, prefix] of [
-  ["0.0.0.0", 8],
-  ["10.0.0.0", 8],
-  ["100.64.0.0", 10],
-  ["127.0.0.0", 8],
-  ["169.254.0.0", 16],
-  ["172.16.0.0", 12],
-  ["192.0.0.0", 24],
-  ["192.0.2.0", 24],
-  ["192.88.99.0", 24],
-  ["192.168.0.0", 16],
-  ["198.18.0.0", 15],
-  ["198.51.100.0", 24],
-  ["203.0.113.0", 24],
-  ["224.0.0.0", 4],
-  ["240.0.0.0", 4]
-]) privateV4.addSubnet(address, prefix, "ipv4");
-var globalV6 = new BlockList();
-globalV6.addSubnet("2000::", 3, "ipv6");
-var specialV6 = new BlockList();
-for (const [address, prefix] of [
-  ["2001::", 23],
-  ["2001:db8::", 32],
-  ["2002::", 16],
-  ["3fff::", 20]
-]) specialV6.addSubnet(address, prefix, "ipv6");
-function isPublicAddress(address) {
-  if (address.includes("%")) return false;
-  if (isIP2(address) === 4) return !privateV4.check(address, "ipv4");
-  return isIP2(address) === 6 && globalV6.check(address, "ipv6") && !specialV6.check(address, "ipv6");
-}
-var probeAddress = (hostname, signal) => new Promise((resolve) => {
-  if (signal.aborted) {
-    resolve({ status: "not_checked" });
-    return;
-  }
-  const onAbort = () => finish({ status: "https_unavailable" });
-  const finish = (result) => {
-    signal.removeEventListener("abort", onAbort);
-    resolve(result);
-  };
-  signal.addEventListener("abort", onAbort, { once: true });
-  void lookup(hostname, { all: true }).then((answers) => {
-    if (signal.aborted) return;
-    if (answers.length === 0) {
-      finish({ status: "dns_unavailable" });
-      return;
-    }
-    if (answers.some(({ address }) => !isPublicAddress(address))) {
-      finish({ status: "not_checked" });
-      return;
-    }
-    const answer = answers.find(({ family }) => family === 4) ?? answers[0];
-    const request = get({
-      hostname: answer.address,
-      servername: hostname,
-      port: 443,
-      path: "/",
-      headers: { Host: hostname },
-      agent: false,
-      rejectUnauthorized: true,
-      signal
-    }, (response) => {
-      const httpStatus = response.statusCode ?? 0;
-      response.destroy();
-      if (httpStatus >= 200 && httpStatus < 300) finish({ status: "live", httpStatus });
-      else if (httpStatus >= 300 && httpStatus < 400) finish({ status: "https_redirect", httpStatus });
-      else if (httpStatus > 0) finish({ status: "https_error", httpStatus });
-      else finish({ status: "https_unavailable" });
-    });
-    request.once("error", () => finish({ status: "https_unavailable" }));
-  }, () => finish({ status: "dns_unavailable" })).catch(() => finish({ status: "https_unavailable" }));
-});
-
-// src/core/action.ts
-import { realpathSync } from "node:fs";
-import { access, readFile } from "node:fs/promises";
-import { setTimeout as delay2 } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
-
-// src/core/output.ts
-import { appendFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
-var ActionFailure = class extends Error {
-  title;
-  lines;
-  report;
-  constructor(title, lines = [], context = {}) {
-    super(title);
-    this.name = "ActionFailure";
-    this.title = title;
-    this.lines = lines;
-    this.report = { title, ...context };
-  }
-};
-function escapeData(text) {
-  return text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
-}
-function safeText(text) {
-  const line = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replaceAll("##[", "# #[");
-  return line.trimStart().startsWith("::") ? "Text: " + line.trimStart() : line;
-}
-function publicAddress(value) {
-  try {
-    const url = new URL(value);
-    if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash) return url.href;
-  } catch {
-  }
-  return "";
-}
-function summaryText(value) {
-  return value.replace(/[^a-zA-Z0-9._:/@ -]/gu, " ").trim();
-}
-function createReporter(ports) {
-  const reporter = {
-    out(name, value) {
-      if (value.includes("\n") || value.includes("\r")) {
-        let delimiter = `EOF_${ports.random()}`;
-        while (value.includes(delimiter)) delimiter = `EOF_${ports.random()}`;
-        ports.appendOutput(`${name}<<${delimiter}
-${value}
-${delimiter}
-`);
-      } else {
-        ports.appendOutput(`${name}=${value}
-`);
-      }
-    },
-    annotate(level, text) {
-      ports.write(`::${level}::${safeText(escapeData(text))}`);
-    },
-    summary(markdown) {
-      try {
-        ports.appendSummary?.(markdown + "\n\n");
-      } catch {
-        ports.write("Could not write the job summary. Read the result in the step log.");
-      }
-    },
-    mask(value) {
-      if (value !== "") ports.write(`::add-mask::${escapeData(value)}`);
-    },
-    log(line) {
-      ports.write(safeText(line));
-    },
-    fail(title, lines, falseOutputs, context) {
-      reporter.annotate("error", title);
-      for (const line of lines) if (line !== "") reporter.log(`  ${line}`);
-      for (const name of falseOutputs) reporter.out(name, "false");
-      throw new ActionFailure(title, lines, context);
-    }
-  };
-  return reporter;
-}
-function runnerPorts(env) {
-  const outputPath = env.GITHUB_OUTPUT;
-  const summaryPath = env.GITHUB_STEP_SUMMARY;
-  return {
-    write: (line) => {
-      process.stdout.write(`${line}
-`);
-    },
-    appendOutput: (text) => {
-      if (outputPath) appendFileSync(outputPath, text, { encoding: "utf8" });
-    },
-    appendSummary: (text) => {
-      if (summaryPath) appendFileSync(summaryPath, text, { encoding: "utf8" });
-    },
-    random: () => randomBytes(8).toString("hex")
-  };
-}
-
 // src/core/config.ts
-var import_yaml = __toESM(require_dist(), 1);
 var DEFAULT_CONFIG_FILE = ".opsbay/config.yaml";
 var SHAPE_HINT = "Expected: environments: <name>: {replicas, resources, env: [{name, value}], inherits} \u2014 see docs/configuration.md.";
 var ConfigError = class extends Error {
@@ -8312,6 +8120,200 @@ function failConfig(r, error, file, extraLines, falseOutputs) {
 function shortDigest(digest) {
   return digest.length > 19 ? `${digest.slice(0, 19)}\u2026` : digest;
 }
+
+// src/core/addresses.ts
+import { isIP } from "node:net";
+var statusLabels = {
+  live: "Live",
+  waiting_for_dns: "Waiting for DNS",
+  waiting_for_certificate: "Waiting for certificate or DNS cutover \xB7 check Network \u2192 Domains",
+  ready_for_cutover: "Certificate issued \xB7 waiting for DNS cutover",
+  certificate_error: "Certificate needs attention",
+  route_pending: "Route pending or unconfirmed",
+  staged: "Staged address",
+  dns_unavailable: "DNS lookup failed",
+  https_unavailable: "HTTPS check failed",
+  https_redirect: "HTTPS redirect",
+  https_error: "HTTPS returned an error",
+  not_checked: "HTTPS not checked"
+};
+function hostnameOf(value) {
+  if (typeof value !== "string" || value.length > 253) return;
+  const name = value.toLowerCase();
+  if (isIP(name) || /\.(local|localhost|internal|test|invalid|example|onion|svc)$/.test(name)) return;
+  const labels = name.split(".");
+  if (labels.length < 2 || !/^[a-z]/.test(labels.at(-1)) || labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return;
+  return name;
+}
+async function deploymentAddresses(api, r, appId, environment, checkHttps, probe, { omitLiveAddressFromLog = false, access: access2 = "" } = {}) {
+  if (access2) {
+    r.out("default_url", "");
+    r.out("default_url_status", "");
+    r.out("domains", "[]");
+    const message = access2 === "vpn" ? "VPN-only access. See Network \u2192 Access in Opsbay." : "Private access. For an enabled private service, see Resources \u2192 Service endpoint in Opsbay.";
+    r.log(message);
+    return { summary: [`- **Access** ${message}`] };
+  }
+  let unavailable = false;
+  const entries = [];
+  if (typeof appId === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(appId)) {
+    const response = await api.request(
+      "GET",
+      `/api/v1/apps/${appId}/environments/${encodeURIComponent(environment)}/routes?redirectLimit=0`,
+      void 0,
+      { timeoutMs: 8e3, soft: true }
+    );
+    const routes = dataOf(response).routes;
+    if (response.status === 200 && Array.isArray(routes)) {
+      const seen = /* @__PURE__ */ new Set();
+      for (const row of routes) {
+        if (!record(row) || row.access !== "public" || row.path !== "/" || !record(row.target)) continue;
+        const kind = row.addressKind ?? row.kind;
+        const isDefault = kind === "platform" || (kind === "pr" || kind === "pr_preview") && row.target.service === "stable";
+        if (!isDefault && kind !== "domain" && kind !== "custom_domain") continue;
+        const hostname = hostnameOf(row.host);
+        if (!hostname || seen.has(hostname)) continue;
+        seen.add(hostname);
+        const cert = record(row.certificate) ? row.certificate.state : void 0;
+        let status2 = "not_checked";
+        if (cert === "awaiting_dns") {
+          const issued = record(row.certificate) && typeof row.certificate.readyAt === "string" && Number.isFinite(Date.parse(row.certificate.readyAt));
+          status2 = issued ? "ready_for_cutover" : "waiting_for_dns";
+        } else if (cert === "pending") status2 = "waiting_for_certificate";
+        else if (cert === "error") status2 = "certificate_error";
+        else if (row.served !== "committed" || !isDefault && cert !== "active") status2 = "route_pending";
+        else if (row.target.service === "staged") status2 = "staged";
+        entries.push({
+          address: { url: `https://${hostname}/`, status: status2 },
+          hostname,
+          isDefault,
+          check: checkHttps && status2 === "not_checked" && row.target.type === "app" && row.target.service === "stable"
+        });
+      }
+    } else {
+      unavailable = true;
+      r.log("Could not load environment addresses. Check Domains in Opsbay.");
+      const requestId = requestIdOf(response);
+      if (requestId) r.log(supportIdLine(requestId));
+    }
+  }
+  const checks = entries.filter((entry) => entry.check);
+  if (checks.length) {
+    r.log("Checking HTTPS for the environment addresses");
+    const deadline = AbortSignal.timeout(8e3);
+    for (let start = 0; start < checks.length && !deadline.aborted; start += 6) {
+      await Promise.all(checks.slice(start, start + 6).map(async ({ address, hostname }) => {
+        const result = await probe(hostname, deadline).catch(() => ({ status: "https_unavailable" }));
+        address.status = result.status;
+        if ("httpStatus" in result) address.http_status = result.httpStatus;
+      }));
+    }
+  }
+  const primary = entries.find((entry) => entry.isDefault)?.address;
+  const domains = entries.filter((entry) => !entry.isDefault).map((entry) => entry.address);
+  r.out("default_url", primary?.url ?? "");
+  r.out("default_url_status", primary?.status ?? "");
+  r.out("domains", JSON.stringify(domains));
+  if (unavailable) return { summary: ["- **Addresses** Could not load them. Check **Domains** in Opsbay."] };
+  const live = primary?.status === "live" ? primary : domains.find((address) => address.status === "live");
+  const liveAddress = live?.http_status === void 0 ? void 0 : { url: live.url, httpStatus: live.http_status };
+  const omittedUrl = omitLiveAddressFromLog ? liveAddress?.url : void 0;
+  const summary = [];
+  const status = (address) => statusLabels[address.status] + (address.http_status ? ` (HTTP ${address.http_status})` : "");
+  const link = (address) => `[${address.url}](<${address.url}>) \xB7 ${status(address)}`;
+  if (primary) {
+    if (primary.url !== omittedUrl) r.log(`Default address  ${primary.url} \xB7 ${status(primary)}`);
+    summary.push(`- **Default address** ${link(primary)}`);
+  }
+  if (domains.length) {
+    if (domains.some((address) => address.url !== omittedUrl)) r.log("Your domains");
+    summary.push("- **Your domains**");
+    for (const address of domains) {
+      if (address.url !== omittedUrl) r.log(`  ${address.url} \xB7 ${status(address)}`);
+      summary.push(`  - ${link(address)}`);
+    }
+  }
+  return liveAddress ? { summary, liveAddress } : { summary };
+}
+
+// src/core/https.ts
+import { lookup } from "node:dns/promises";
+import { get } from "node:https";
+import { BlockList, isIP as isIP2 } from "node:net";
+var privateV4 = new BlockList();
+for (const [address, prefix] of [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["172.16.0.0", 12],
+  ["192.0.0.0", 24],
+  ["192.0.2.0", 24],
+  ["192.88.99.0", 24],
+  ["192.168.0.0", 16],
+  ["198.18.0.0", 15],
+  ["198.51.100.0", 24],
+  ["203.0.113.0", 24],
+  ["224.0.0.0", 4],
+  ["240.0.0.0", 4]
+]) privateV4.addSubnet(address, prefix, "ipv4");
+var globalV6 = new BlockList();
+globalV6.addSubnet("2000::", 3, "ipv6");
+var specialV6 = new BlockList();
+for (const [address, prefix] of [
+  ["2001::", 23],
+  ["2001:db8::", 32],
+  ["2002::", 16],
+  ["3fff::", 20]
+]) specialV6.addSubnet(address, prefix, "ipv6");
+function isPublicAddress(address) {
+  if (address.includes("%")) return false;
+  if (isIP2(address) === 4) return !privateV4.check(address, "ipv4");
+  return isIP2(address) === 6 && globalV6.check(address, "ipv6") && !specialV6.check(address, "ipv6");
+}
+var probeAddress = (hostname, signal) => new Promise((resolve) => {
+  if (signal.aborted) {
+    resolve({ status: "not_checked" });
+    return;
+  }
+  const onAbort = () => finish({ status: "https_unavailable" });
+  const finish = (result) => {
+    signal.removeEventListener("abort", onAbort);
+    resolve(result);
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  void lookup(hostname, { all: true }).then((answers) => {
+    if (signal.aborted) return;
+    if (answers.length === 0) {
+      finish({ status: "dns_unavailable" });
+      return;
+    }
+    if (answers.some(({ address }) => !isPublicAddress(address))) {
+      finish({ status: "not_checked" });
+      return;
+    }
+    const answer = answers.find(({ family }) => family === 4) ?? answers[0];
+    const request = get({
+      hostname: answer.address,
+      servername: hostname,
+      port: 443,
+      path: "/",
+      headers: { Host: hostname },
+      agent: false,
+      rejectUnauthorized: true,
+      signal
+    }, (response) => {
+      const httpStatus = response.statusCode ?? 0;
+      response.destroy();
+      if (httpStatus >= 200 && httpStatus < 300) finish({ status: "live", httpStatus });
+      else if (httpStatus >= 300 && httpStatus < 400) finish({ status: "https_redirect", httpStatus });
+      else if (httpStatus > 0) finish({ status: "https_error", httpStatus });
+      else finish({ status: "https_unavailable" });
+    });
+    request.once("error", () => finish({ status: "https_unavailable" }));
+  }, () => finish({ status: "dns_unavailable" })).catch(() => finish({ status: "https_unavailable" }));
+});
 
 // src/core/context.ts
 var MAX_EVENT_BYTES = 1048576;
@@ -9167,7 +9169,7 @@ function imageLabel(name, tag) {
   return TAG.test(tag) && tag !== "unknown" ? `${name}:${tag}` : "";
 }
 
-// src/deploy/main.ts
+// src/deploy/run.ts
 var INPUTS = [
   "api_url",
   "token",
@@ -9184,12 +9186,35 @@ var INPUTS = [
   "degraded_grace_seconds"
 ];
 var F = [];
+function appSettings(doc, environment) {
+  const declaredServices = servicesOf(doc);
+  const { relationships, rest } = takeRelationships(resolveEnvironmentConfig(doc, environment, { persistGlobals: true }), environment, declaredServices.services);
+  const settings = deploymentSettings(rest, environment);
+  const global = globalEnv(doc);
+  const staged = stagedConfig(doc, environment);
+  checkSettings(staged, `${environment}-staged`, ["env"]);
+  return { declaredServices, relationships, settings, global, staged };
+}
+function addVariables(app, variables) {
+  if (variables.length === 0) return app;
+  const config = record(app.settings.config) ? app.settings.config : {};
+  const env = Array.isArray(config.env) ? config.env : [];
+  const staged = Array.isArray(app.staged.env) ? app.staged.env : [];
+  const taken = new Set([...env, ...staged, ...app.global].map((entry) => record(entry) ? entry.name : void 0));
+  for (const { name } of variables) {
+    if (taken.has(name)) {
+      throw new ConfigError(`${name} is set by both the app config and a connection`, ["Remove the variable from env, or rename the connection."]);
+    }
+    taken.add(name);
+  }
+  return { ...app, settings: { ...app.settings, config: { ...config, env: [...env, ...variables] } } };
+}
 function stagedLink(value) {
   const address = publicAddress(value);
   if (address && new URL(address).pathname === "/") return `[Open the Staged address](<${address}>)`;
   return "Find the Staged address in Opsbay under **Network \u2192 Domains**.";
 }
-async function run(env, ports, probe = probeAddress) {
+async function run(env, ports, probe = probeAddress, variables = []) {
   const r = ports.reporter;
   let heading = "Deployment request failed";
   let next = "Open the Deploy step log for the error and how to resolve it.";
@@ -9215,11 +9240,7 @@ async function run(env, ports, probe = probeAddress) {
     const waitEnabled = input.wait_for_healthy === "" ? true : booleanInput(r, input.wait_for_healthy, "wait_for_healthy", F) === true;
     const configFile = input.config_file || DEFAULT_CONFIG_FILE;
     const redirectsFile = input.redirects_file || ".opsbay/redirects.yaml";
-    let settings = {};
-    let declaredServices = { declared: false, services: {} };
-    let relationships = {};
-    let global = [];
-    let staged = {};
+    let configured = { declaredServices: { declared: false, services: {} }, relationships: {}, settings: {}, global: [], staged: {} };
     let doc;
     try {
       doc = await loadAppConfig(input.config_file, ports.readFile);
@@ -9227,19 +9248,14 @@ async function run(env, ports, probe = probeAddress) {
       failConfig(r, error, configFile, ["No deployment request was sent to Opsbay."], F);
     }
     try {
-      declaredServices = servicesOf(doc);
-      const resolved = takeRelationships(resolveEnvironmentConfig(doc, environment, { persistGlobals: true }), environment, declaredServices.services);
-      relationships = resolved.relationships;
-      settings = deploymentSettings(resolved.rest, environment);
-      global = globalEnv(doc);
-      staged = stagedConfig(doc, environment);
-      checkSettings(staged, `${environment}-staged`, ["env"]);
+      configured = addVariables(appSettings(doc, environment), variables);
     } catch (error) {
       if (!(error instanceof ConfigError)) throw error;
       const hint = error.hintLines[0];
       if (hint) r.fail(error.message, error.hintLines, F, { hint });
       r.fail(`Unexpected structure in ${configFile}`, [error.message, SHAPE_HINT], F);
     }
+    const { declaredServices, relationships, settings, global, staged } = configured;
     let body = { action: "deploy", app, environment, image_tag: imageTag, ...settings };
     if (ctx.sha) body.commit_sha = ctx.sha;
     body = withSource(body, env);
@@ -9468,7 +9484,9 @@ async function run(env, ports, probe = probeAddress) {
     actionSummary(r, "Deploy", heading, details, next);
   }
 }
-if (isMain(import.meta.url)) await execute(run);
+
+// src/deploy/main.ts
+if (isMain(import.meta.url)) await execute((env, ports) => run(env, ports));
 export {
   INPUTS,
   run

@@ -1,0 +1,76 @@
+name: 'Opsbay Release'
+description: 'Deploy several apps of an Opsbay project as one named release, dependencies first.'
+author: 'Opsbay'
+branding:
+  icon: 'layers'
+  color: 'gray-dark'
+inputs:
+  api_url:
+    description: 'Optional. Use only an HTTPS address supplied by Opsbay. Your workspace token is sent to this address.'
+    required: false
+    default: 'https://api.opsbay.cloud'
+  token:
+    description: 'Opsbay API token with deploy:write. Add connections:write to let the release create new app connections. Store it as a repository secret.'
+    required: true
+  release:
+    description: 'Name of the release, 1 to 96 letters, digits, dots, underscores or hyphens. Keep it the same when you re-run, and in every repository that takes part.'
+    required: true
+  environment:
+    description: 'Target environment: dev, test, stage or prod.'
+    required: true
+  release_file:
+    description: 'Path to the release file in the checkout.'
+    required: false
+    default: '.opsbay/release.yaml'
+  apps:
+    description: 'Apps this job deploys: names separated by commas or lines, a JSON array, or * for every app in the release file. Set this, changed_files or both.'
+    required: false
+  changed_files:
+    description: 'Changed file paths, one per line. Adds each app whose path contains a changed file.'
+    required: false
+  expected_apps:
+    description: 'Every app in the whole release, including apps deployed from other repositories. Defaults to expected_apps in the release file, then to the apps this job deploys.'
+    required: false
+  image_tag:
+    description: 'Image tag for every app without its own entry in image_tags.'
+    required: false
+  image_tags:
+    description: 'Image tag per app, one app=tag entry per line.'
+    required: false
+  image_digests:
+    description: 'Expected image digest per app, one app=sha256:<64 hex> entry per line. Opsbay refuses a tag that resolves to another digest.'
+    required: false
+  strategy:
+    description: 'direct or staged, applied to every app in this job and saved as the environment setting. Omit to use the environment setting in Opsbay.'
+    required: false
+  retry:
+    description: 'true starts failed or held apps again. Healthy apps are never deployed again. Defaults to true when GitHub re-runs a job.'
+    required: false
+  confirm_running:
+    description: 'With retry, true records an app as healthy without a new deployment when Opsbay verifies that the requested image already runs. Use it to continue after an approval or promotion.'
+    required: false
+    default: 'false'
+  wait_for_dependencies_seconds:
+    description: 'Total seconds this job may wait for needed apps that another workflow has not started or is still deploying, 0 to 900. A needed app that failed or awaits approval or promotion stops the wait. 0 does not wait.'
+    required: false
+    default: '0'
+  wait_timeout_seconds:
+    description: 'Maximum time in seconds to wait for each app, 1 to 1800.'
+    required: false
+    default: '900'
+  degraded_grace_seconds:
+    description: 'Seconds to allow an unhealthy app to recover before it fails.'
+    required: false
+    default: '60'
+outputs:
+  outcome:
+    description: 'healthy, failed, approval-required, promotion-required, accepted, or unchanged when no app was selected.'
+  message:
+    description: 'Human-readable result.'
+  signal_url:
+    description: 'Link to this release in Opsbay, focused on the first app that needs attention. Also set when an app has to wait for another app or job. Empty when Opsbay did not identify the app.'
+  results:
+    description: 'JSON array with app, outcome, image_tag, deployment_id, default_url, signal_url and logs_url. An app that was not deployed because a needed app is not healthy, or because another job is deploying it, has outcome blocked.'
+runs:
+  using: 'node24'
+  main: 'dist/index.js'

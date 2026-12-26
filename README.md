@@ -50,6 +50,10 @@ The manual workflow passes the tag you enter to this step. A workflow that build
     image_tag: ${{ inputs.image_tag }}
 ```
 
+## Release several apps
+
+To deploy the apps of a project in order, connect them privately and follow them as one release, describe the project in `.opsbay/release.yaml` and use the Release action. It works with [one repository](examples/release-monorepo.yml) or [several](examples/release-separate.yml). [Release guide](docs/release.md)
+
 ## Define app settings
 
 Create `.opsbay/config.yaml` in the root of your app repository. Commit the file and check out the repository before the Deploy step. The example below applies when the workflow targets `environment: stage`.
@@ -136,6 +140,7 @@ Private environments show **Private access**. For a public environment, the summ
 | Registry Login | [Build and push an image](docs/build-and-deploy.md) | [Registry Login manifest](actions/registry-login/action.yml) |
 | Deploy | [Deploy an image and check the rollout](docs/deploy.md) | [Deploy manifest](actions/deploy/action.yml) |
 | PR | [Deploy a pull request to a PR environment](docs/pr.md) | [PR manifest](actions/pr/action.yml) |
+| Release | [Release several apps together](docs/release.md) | [Release manifest](actions/release/action.yml) |
 | Promote | [Test a staged Preview and promote it to live](docs/promote.md) | [Promote manifest](actions/promote/action.yml) |
 | Runtime Secrets | [Sync credentials to an environment](docs/runtime-secrets.md) | [Runtime Secrets manifest](actions/runtime-secrets/action.yml) |
 

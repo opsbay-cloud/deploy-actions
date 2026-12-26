@@ -34,6 +34,10 @@ printf '%s' logged-in > "$TEST_DOCKER_RECEIPT"
   await chmod(docker, 0o700);
   const source = process.cwd();
   const deployments: string[] = [];
+  const group: string[] = [];
+  const projectId = 'c1100011-1111-4111-8111-111111111111';
+  const webId = 'c2200022-2222-4222-8222-222222222222';
+  const apiId = 'c3300033-3333-4333-8333-333333333333';
   const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, async (req, res) => {
     const token = (req.headers.authorization ?? '').replace(/^Bearer /, '');
     const repository = credentials[token as keyof typeof credentials];
@@ -56,7 +60,22 @@ printf '%s' logged-in > "$TEST_DOCKER_RECEIPT"
       if (body.app !== 'web' || body.environment !== 'stage') return error(404, 'NOT_FOUND');
       return reply(200, { data: { registry: '000000000000.dkr.ecr.eu-north-1.amazonaws.com', username: 'AWS', password: registryLogin, repository } });
     }
+    if (req.url === '/api/v1/deploy/project-releases/start') {
+      if (body.project !== 'shop' || body.apps.join() !== 'api,web' || body.environment !== 'stage') return error(400, 'INVALID_RELEASE');
+      group.push('start ' + body.app);
+      const appId = body.app === 'web' ? webId : apiId;
+      return reply(200, { success: true, data: { appId, projectId, attemptId: appId, skip: false } });
+    }
+    if (req.url === '/api/v1/deploy/project-releases/finish') {
+      if (body.deploymentId !== body.attemptId || body.outcome !== 'healthy') return error(400, 'INVALID_ATTEMPT');
+      group.push(body.attemptId === webId ? 'finish web' : 'finish api');
+      return reply(200, { success: true, data: { attemptId: body.attemptId } });
+    }
     if (req.url === '/api/v1/deploy/submit') {
+      if (group.length > 0) {
+        group.push('deploy ' + body.app);
+        return reply(200, { data: { success: true, deploymentId: body.app === 'web' ? webId : apiId, newImageTag: 'build-1' } });
+      }
       if (body.action === 'promote-staged') {
         if (body.image_tag !== 'build-1') return error(409, 'STAGED_VERSION_MISMATCH');
         return reply(200, { data: { success: true, deploymentId: 'demo-deployment', newImageTag: 'build-1' } });
@@ -159,4 +178,15 @@ printf '%s' logged-in > "$TEST_DOCKER_RECEIPT"
   assert.match(quota.summary, /Support request ID.*quota-demo-request/);
   assert.match(quota.outputs.message!, /open Quotas/);
   assert.doesNotMatch(quota.stdout + quota.summary + quota.outputs.message, /private diagnostic|private\/admin-path/);
+
+  await writeFile(join(dir, 'release.yaml'), 'project: shop\napps:\n  web: {path: web, needs: [api]}\n  api: {path: api}\n');
+  const release = await run('release', 'workspace-a-token', {
+    INPUT_RELEASE_FILE: 'release.yaml', INPUT_RELEASE: 'checkout-42', INPUT_APPS: 'web,api', INPUT_IMAGE_TAG: 'build-1',
+  });
+  assert.equal(release.code, 0, release.stdout);
+  assert.equal(release.outputs.outcome, 'healthy');
+  assert.deepEqual(group, ['start api', 'deploy api', 'finish api', 'start web', 'deploy web', 'finish web']);
+  assert.match(release.summary, /checkout-42/);
+  assert.match(release.outputs.signal_url!, new RegExp('/projects/' + projectId));
+  assert.equal(JSON.parse(release.outputs.results!).length, 2);
 });
