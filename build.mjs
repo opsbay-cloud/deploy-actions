@@ -5,7 +5,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 const pkg = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
-const ACTIONS = ['deploy', 'pr', 'promote', 'registry-login', 'runtime-secrets'];
+const ACTIONS = ['deploy', 'pr', 'promote', 'registry-login', 'release', 'runtime-secrets'];
 const check = process.argv.includes('--check');
 const stale = [];
 

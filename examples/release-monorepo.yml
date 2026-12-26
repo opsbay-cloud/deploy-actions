@@ -1,0 +1,100 @@
+name: Release changed apps
+
+# Expects apps/api and apps/web, each with a Dockerfile, and .opsbay/release.yaml.
+on:
+  push:
+    branches: [main]
+  # Builds and releases every app. A push selects only the apps changed in that push.
+  # Choose Run workflow after pushing a fix or another change when an
+  # earlier run failed, was held or was replaced. Otherwise its other apps can stay undeployed.
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: opsbay-release-stage
+  cancel-in-progress: false
+
+env:
+  # The same for every attempt of this run, so a re-run continues the same release.
+  TAG: ${{ github.run_id }}-${{ github.sha }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      apps: ${{ steps.changes.outputs.apps }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find changed apps
+        id: changes
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          all='["api","web"]'
+          # Build every app on a manual run, without a previous commit, or when shared files change.
+          if ! git cat-file -e "${BEFORE:-none}^{commit}" 2>/dev/null ||
+            ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- . ':(exclude)apps'; then
+            echo "apps=$all" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          apps=()
+          for app in api web; do
+            git diff --quiet "$BEFORE" "$GITHUB_SHA" -- "apps/$app" || apps+=("$app")
+          done
+          echo "apps=$(jq -cn '$ARGS.positional' --args "${apps[@]}")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.apps != '[]'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        app: ${{ fromJSON(needs.changes.outputs.apps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign in to the Opsbay image registry
+        id: registry
+        uses: opsbay-cloud/deploy-actions/actions/registry-login@v1.2.0
+        with:
+          token: ${{ secrets.OPSBAY_API_TOKEN }}
+          app: ${{ matrix.app }}
+          environment: stage
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: apps/${{ matrix.app }}
+          platforms: linux/arm64
+          push: true
+          tags: ${{ steps.registry.outputs.image_repository }}:${{ env.TAG }}
+
+  release:
+    needs: [changes, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Release to stage
+        id: release
+        uses: opsbay-cloud/deploy-actions/actions/release@v1.2.0
+        with:
+          token: ${{ secrets.OPSBAY_API_TOKEN }}
+          release: run-${{ github.run_id }}
+          environment: stage
+          apps: ${{ needs.changes.outputs.apps }}
+          image_tag: ${{ env.TAG }}
+          # After an approval or promotion, re-run this job to continue. Safe because TAG is unique to this run.
+          confirm_running: ${{ github.run_attempt > 1 }}

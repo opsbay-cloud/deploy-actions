@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const NAMES = ['deploy', 'pr', 'promote', 'registry-login', 'runtime-secrets'];
+const NAMES = ['deploy', 'pr', 'promote', 'release', 'registry-login', 'runtime-secrets'];
 const BUILTINS = new Set(['fs', 'path', 'url', 'crypto', 'os', 'util', 'events', 'stream', 'http', 'https', 'net', 'tls', 'zlib', 'buffer', 'child_process', 'assert', 'readline', 'process', 'querystring', 'string_decoder', 'timers', 'dns', 'module', 'worker_threads', 'perf_hooks', 'async_hooks', 'diagnostics_channel', 'http2', 'tty', 'v8', 'vm']);
 
 function isBuiltin(spec: string): boolean {

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.0]
+
+- Coordinate apps across one or several repositories with [Release](docs/release.md). Declare private HTTP connections, retry failed apps and open the affected release and logs in Signal.
+
 ## [1.1.0]
 
 - Declare databases, Redis and a bucket under `services:` in `.opsbay/config.yaml` and connect them per environment under `relationships:`. Deploy asks Opsbay to create what is missing and connect it before each deploy.

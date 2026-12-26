@@ -3,7 +3,7 @@ import { readFile, readdir, access } from 'node:fs/promises';
 import { parse } from 'yaml';
 import { isDeepStrictEqual } from 'node:util';
 
-const NAMES = ['deploy', 'pr', 'promote', 'registry-login', 'runtime-secrets'];
+const NAMES = ['deploy', 'pr', 'promote', 'registry-login', 'release', 'runtime-secrets'];
 const root = new URL('../', import.meta.url);
 let failed = false;
 const manifests = new Map();
