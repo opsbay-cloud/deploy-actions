@@ -65,7 +65,7 @@ jobs:
           persist-credentials: false
       - name: Sign in to the Opsbay image registry
         id: registry
-        uses: opsbay-cloud/deploy-actions/actions/registry-login@v1
+        uses: opsbay-cloud/deploy-actions/actions/registry-login@v1.2.0
         with:
           token: ${{ secrets.OPSBAY_API_TOKEN }}
           app: ${{ matrix.app }}
@@ -89,7 +89,7 @@ jobs:
           persist-credentials: false
       - name: Release to stage
         id: release
-        uses: opsbay-cloud/deploy-actions/actions/release@v1
+        uses: opsbay-cloud/deploy-actions/actions/release@v1.2.0
         with:
           token: ${{ secrets.OPSBAY_API_TOKEN }}
           release: run-${{ github.run_id }}

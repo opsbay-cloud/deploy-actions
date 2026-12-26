@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.2.0]
 
 - Coordinate apps across one or several repositories with [Release](docs/release.md). Declare private HTTP connections, retry failed apps and open the affected release and logs in Signal.
 

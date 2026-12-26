@@ -1,6 +1,6 @@
 # Release several apps together
 
-> Unreleased. The examples require an Actions version containing `actions/release` and an Opsbay installation with the project release API.
+> Requires Opsbay Deploy Actions 1.2.0 or later and the project release API. The examples use the exact 1.2.0 release.
 
 Use Release to deploy the apps of one Opsbay project as a named release. It deploys dependencies first, waits until each app is healthy and links every app to the release in Opsbay. To deploy a single app, keep using [Deploy](deploy.md).
 
