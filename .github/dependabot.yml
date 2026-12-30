@@ -1,0 +1,49 @@
+version: 2
+# Routine proposals are bounded; committed bundles, action pins and runtime
+# contracts must be refreshed and validated before the exact-head review.
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: tuesday
+      time: "07:00"
+      timezone: UTC
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    allow:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+    groups:
+      node-types-patch:
+        dependency-type: development
+        patterns: ["@types/node"]
+        update-types: [patch]
+      runtime:
+        dependency-type: production
+        patterns: ["*"]
+        update-types: [minor, patch]
+      build-toolchain:
+        dependency-type: development
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: friday
+      time: "07:00"
+      timezone: UTC
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
+    allow:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+    ignore:
+      - dependency-name: "opsbay-cloud/*"
+    groups:
+      workflow-actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
